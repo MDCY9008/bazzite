@@ -137,11 +137,16 @@ dnf clean all
 
 if [[ ${OSTREE_PRELOAD:-false} == true ]]; then
     preload_repo=/var/lib/bz-preload
-    mkdir -p "$preload_repo"
-    ostree --repo="$preload_repo" init --mode=bare
+    import_repo=$(mktemp -d /var/tmp/bazzite-ostree-import.XXXXXXXX)
+    ostree --repo="$import_repo" init --mode=bare
     # Import the exact local OCI payload that the installer will deploy.
-    ostree container image pull "$preload_repo" \
+    ostree container image pull "$import_repo" \
         "ostree-unverified-image:containers-storage:$INSTALL_IMAGE_PAYLOAD"
+
+    # Archive objects preserve xattrs and ownership across the ISO packaging steps.
+    ostree --repo="$preload_repo" init --mode=archive
+    ostree --repo="$preload_repo" pull-local "$import_repo"
+    rm -r -- "$import_repo"
     printf '%s\n' "$INSTALL_IMAGE_PAYLOAD" >"$preload_repo/image-ref"
     du -sh "$preload_repo"
 

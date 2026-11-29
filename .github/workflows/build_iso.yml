@@ -165,7 +165,16 @@ jobs:
         id: build
         with:
           image-ref: localhost/payload:latest
-          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64${{ env.OSTREE_PRELOAD == 'true' && '-ostree-preload-experimental' || '' }}.iso
+          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64${{ env.OSTREE_PRELOAD == 'true' && '-ostree-preload-archive-experimental' || '' }}.iso
+
+      - name: Verify preloaded OSTree repository in the finished ISO
+        if: env.OSTREE_PRELOAD == 'true'
+        env:
+          ISO_PATH: ${{ steps.build.outputs.iso-dest }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ostree
+          sudo unshare --mount --propagation private bash installer/verify-ostree-preload-iso.sh "$ISO_PATH"
 
       - name: Move ISOs to Upload Directory
         id: upload-directory
@@ -233,7 +242,7 @@ jobs:
         if: env.OSTREE_PRELOAD == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: bazzite-deck-ostree-preload-experimental
+          name: bazzite-deck-ostree-preload-archive-experimental
           path: ${{ steps.upload-directory.outputs.iso-upload-dir }}
           if-no-files-found: error
           retention-days: 7
