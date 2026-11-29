@@ -134,3 +134,18 @@ cp /src/iso.yaml /usr/lib/bootc-image-builder/iso.yaml
 
 # Clean up dnf cache to save space
 dnf clean all
+
+if [[ ${OSTREE_PRELOAD:-false} == true ]]; then
+    preload_repo=/var/lib/bz-preload
+    mkdir -p "$preload_repo"
+    ostree --repo="$preload_repo" init --mode=bare
+    # Import the exact local OCI payload that the installer will deploy.
+    ostree container image pull "$preload_repo" \
+        "ostree-unverified-image:containers-storage:$INSTALL_IMAGE_PAYLOAD"
+    printf '%s\n' "$INSTALL_IMAGE_PAYLOAD" >"$preload_repo/image-ref"
+    du -sh "$preload_repo"
+
+    anaconda_installation=$(rpm -ql anaconda-core |
+        grep '/pyanaconda/modules/payloads/payload/rpm_ostree/installation\.py$')
+    python3 "$SCRIPT_DIR/patch-anaconda-ostree-preload.py" "$anaconda_installation"
+fi
