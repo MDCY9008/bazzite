@@ -125,7 +125,11 @@ nvidia_hardware_helper() {
     if ! gpuinfo="$(timeout $timeout_seconds lspci -nn | grep '\[03')"; then
         return 124
     fi
-    image_name=$(timeout $timeout_seconds sudo podman images --format '{{ index .Names 0 }}\n' 'bazzite*')
+    if [[ -r /var/lib/bz-preload/image-ref ]]; then
+        image_name=$(</var/lib/bz-preload/image-ref)
+    else
+        image_name=$(timeout $timeout_seconds sudo podman images --format '{{ index .Names 0 }}\n' 'bazzite*')
+    fi
     if [ -z "$image_name" ]; then
         return 124
     fi

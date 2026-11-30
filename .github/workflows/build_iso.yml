@@ -5,13 +5,13 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [testing, experiment/ostree-preload]
+    branches: [testing, experiment/ostree-archive-only]
     paths:
       - installer/**
 
 env:
   REPO_OWNER: ${{ github.repository_owner }}
-  OSTREE_PRELOAD: ${{ github.ref_name == 'experiment/ostree-preload' }}
+  OSTREE_PRELOAD: ${{ github.ref_name == 'experiment/ostree-archive-only' }}
 
 permissions: {}
 
@@ -165,7 +165,7 @@ jobs:
         id: build
         with:
           image-ref: localhost/payload:latest
-          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64${{ env.OSTREE_PRELOAD == 'true' && '-ostree-preload-archive-experimental' || '' }}.iso
+          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64${{ env.OSTREE_PRELOAD == 'true' && '-ostree-archive-only-experimental' || '' }}.iso
 
       - name: Verify preloaded OSTree repository in the finished ISO
         if: env.OSTREE_PRELOAD == 'true'
@@ -242,7 +242,7 @@ jobs:
         if: env.OSTREE_PRELOAD == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: bazzite-deck-ostree-preload-archive-experimental
+          name: bazzite-deck-ostree-archive-only-experimental
           path: ${{ steps.upload-directory.outputs.iso-upload-dir }}
           if-no-files-found: error
           retention-days: 7

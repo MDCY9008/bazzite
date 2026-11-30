@@ -21,12 +21,16 @@ mount -o remount,rw /proc/sys
 curl --retry 3 -Lo /etc/flatpak/remotes.d/flathub.flatpakrepo https://dl.flathub.org/repo/flathub.flatpakrepo
 xargs -r flatpak install -y --noninteractive <"/src/$FLATPAK_DIR_SHORTNAME/flatpaks"
 
-# Pull the container image to be installed
-if mountpoint -q /usr/lib/containers/storage; then
-    # We load our image from the host container storage if possible
-    podman save --format oci-archive "$INSTALL_IMAGE_PAYLOAD" | podman load --storage-opt additionalimagestore=''
-else
-    podman pull "$INSTALL_IMAGE_PAYLOAD"
+# Pull the container image to be installed. In preload mode the payload is
+# imported straight from the registry into an ostree repo (see the block at the
+# end of this script), so no OCI image needs to live in containers-storage.
+if [[ ${OSTREE_PRELOAD:-false} != true ]]; then
+    if mountpoint -q /usr/lib/containers/storage; then
+        # We load our image from the host container storage if possible
+        podman save --format oci-archive "$INSTALL_IMAGE_PAYLOAD" | podman load --storage-opt additionalimagestore=''
+    else
+        podman pull "$INSTALL_IMAGE_PAYLOAD"
+    fi
 fi
 
 # Determine desktop environment
@@ -139,15 +143,20 @@ if [[ ${OSTREE_PRELOAD:-false} == true ]]; then
     preload_repo=/var/lib/bz-preload
     import_repo=$(mktemp -d /var/tmp/bazzite-ostree-import.XXXXXXXX)
     ostree --repo="$import_repo" init --mode=bare
-    # Import the exact local OCI payload that the installer will deploy.
-    ostree container image pull "$import_repo" \
-        "ostree-unverified-image:containers-storage:$INSTALL_IMAGE_PAYLOAD"
+    bootc internals bootc-install-completion --help >/dev/null
+    # Import the image straight from the registry. No OCI image is kept in
+    # containers-storage, so the ISO carries only one copy of the payload.
+    ostree container image pull --ostree-digestfile="$import_repo/merge-commit" "$import_repo" \
+        "ostree-unverified-registry:$INSTALL_IMAGE_PAYLOAD"
 
     # Archive objects preserve xattrs and ownership across the ISO packaging steps.
     ostree --repo="$preload_repo" init --mode=archive
     ostree --repo="$preload_repo" pull-local "$import_repo"
+    install -m 0644 "$import_repo/merge-commit" "$preload_repo/commit"
     rm -r -- "$import_repo"
+
     printf '%s\n' "$INSTALL_IMAGE_PAYLOAD" >"$preload_repo/image-ref"
+    printf 'Preloaded %s as %s\n' "$INSTALL_IMAGE_PAYLOAD" "$(<"$preload_repo/commit")"
     du -sh "$preload_repo"
 
     anaconda_installation=$(rpm -ql anaconda-core |

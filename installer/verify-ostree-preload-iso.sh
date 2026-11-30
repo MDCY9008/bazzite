@@ -20,7 +20,15 @@ mount -o loop,ro "$scratch/iso/LiveOS/squashfs.img" "$scratch/live"
 
 repo="$scratch/live/var/lib/bz-preload"
 ref=$(ostree --repo="$repo" refs | grep '^ostree/container/image/')
-test -s "$repo/image-ref"
+image_ref=$(cat "$repo/image-ref")
+commit=$(cat "$repo/commit")
+[[ -n $image_ref && $commit =~ ^[0-9a-f]{64}$ ]]
+test "$commit" = "$(ostree --repo="$repo" rev-parse "$ref")"
+grep -Fx -- "ostreecontainer --url=$image_ref --transport=containers-storage --no-signature-verification" \
+    "$scratch/live/usr/share/anaconda/interactive-defaults.ks"
+grep -Fx -- "bootc switch --mutate-in-place --enforce-container-sigpolicy --transport registry \"$image_ref\"" \
+    "$scratch/live/usr/share/anaconda/post-scripts/install-configure-upgrade.ks"
+stat --format='Final ISO: %s bytes' "$iso"
 info=$(ostree --repo="$repo" ls -dX "$ref" /usr/lib/systemd/systemd)
 printf '%s\n' "$info"
 if [[ $info != *'security.selinux'*'system_u:object_r:init_exec_t:s0'* ]]; then
