@@ -172,9 +172,8 @@ jobs:
         env:
           ISO_PATH: ${{ steps.build.outputs.iso-dest }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ostree
-          sudo unshare --mount --propagation private bash installer/verify-ostree-preload-iso.sh "$ISO_PATH"
+          sudo unshare --mount --propagation private bash installer/verify-ostree-preload-iso.sh \
+            "$ISO_PATH" localhost/payload:latest
 
       - name: Move ISOs to Upload Directory
         id: upload-directory
