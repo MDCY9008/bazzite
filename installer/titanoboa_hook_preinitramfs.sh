@@ -22,10 +22,6 @@ dnf -y --repo fedora,updates --setopt=tsflags=noscripts install kernel kernel-co
 kernel=$(find /usr/lib/modules -maxdepth 1 -type d -printf '%P\n' | grep .)
 depmod "$kernel"
 
-imageref="$(podman images --format '{{ index .Names 0 }}\n' 'bazzite*' | head -1)"
-imageref="${imageref##*://}"
-imageref="${imageref%%:*}"
-
 # Include nvidia-gpu-firmware package.
 dnf install -yq nvidia-gpu-firmware || :
 dnf clean all -yq
