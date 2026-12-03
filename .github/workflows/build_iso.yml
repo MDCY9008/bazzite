@@ -161,16 +161,26 @@ jobs:
           sudo du -sh /mnt/podman-storage.img
 
       - name: Build ISOs
+        if: env.BOOTC_PRELOAD != 'true'
         uses: ublue-os/titanoboa@5c457c3d0518bd17e754be0fd98a60d29d26abb4
         id: build
         with:
           image-ref: localhost/payload:latest
-          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64${{ env.BOOTC_PRELOAD == 'true' && '-bootc-preload' || '' }}.iso
+          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64.iso
+
+      - name: Build preload ISO with zstd
+        if: env.BOOTC_PRELOAD == 'true'
+        # Titanoboa PR #147 fixes mksquashfs silently falling back to gzip.
+        uses: daniel-g-carrasco/titanoboa@296b3af80faf7891b4b2d2420fa4715b49a70b1d
+        id: build-preload
+        with:
+          image-ref: localhost/payload:latest
+          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64-bootc-preload.iso
 
       - name: Verify bootc preload in finished ISO
         if: env.BOOTC_PRELOAD == 'true'
         env:
-          ISO_PATH: ${{ steps.build.outputs.iso-dest }}
+          ISO_PATH: ${{ steps.build-preload.outputs.iso-dest }}
         run: |
           sudo unshare --mount --propagation private bash installer/verify-bootc-preload.sh \
             "$ISO_PATH" localhost/payload:latest /mnt/podman-storage/tmp
@@ -180,7 +190,7 @@ jobs:
         shell: bash
         run: |
           ISO_UPLOAD_DIR=${{ github.workspace }}/upload
-          ISO_PATH=${{ steps.build.outputs.iso-dest }}
+          ISO_PATH=${{ steps.build-preload.outputs.iso-dest || steps.build.outputs.iso-dest }}
           ISO_NAME=$(basename ${ISO_PATH})
 
           mkdir -p ${ISO_UPLOAD_DIR}
