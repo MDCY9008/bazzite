@@ -29,16 +29,18 @@ live=${2:?Expected mounted live root}
 work=${3:?Expected writable workspace}
 payload="$live/var/lib/bz-preload"
 image=$(<"$payload/image-ref")
+version=$(<"$payload/image-version")
 digest=$(<"$payload/source-digest")
 commit=$(<"$payload/commit")
-[[ -n $image && $digest =~ ^sha256:[a-f0-9]{64}$ && $commit =~ ^[a-f0-9]{64}$ ]]
+[[ -n $image && -n $version && $digest =~ ^sha256:[a-f0-9]{64}$ && $commit =~ ^[a-f0-9]{64}$ ]]
 grep -Fx -- "bootc --source-imgref=oci:/var/lib/bz-preload/oci --target-imgref=$image" \
     "$live/usr/share/anaconda/interactive-defaults.ks"
 
 oci="oci:$payload/oci"
 skopeo inspect --raw "$oci" | jq -e '.layers | length == 1'
-skopeo inspect --config "$oci" | jq -e --arg commit "$commit" \
-    '.config.Labels["ostree.commit"] == $commit and .config.Labels["ostree.final-diffid"] == .rootfs.diff_ids[0]'
+skopeo inspect --config "$oci" | jq -e --arg commit "$commit" --arg version "$version" \
+    '.config.Labels["org.opencontainers.image.version"] == $version and
+     .config.Labels["ostree.commit"] == $commit and .config.Labels["ostree.final-diffid"] == .rootfs.diff_ids[0]'
 # Preserve SELinux labels as OSTree metadata without setting security.selinux on disk.
 ostree --repo="$work/repo" init --mode=bare-user
 ostree container unencapsulate --quiet --repo="$work/repo" --write-ref=preload \

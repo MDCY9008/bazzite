@@ -11,6 +11,8 @@ digest=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://$image")
 [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
 pinned="${image%:*}@$digest"
 skopeo inspect --config "docker://$pinned" | jq -e '.config' > "$work/config.json"
+jq -er '.Labels["org.opencontainers.image.version"] | strings | select(length > 0)' \
+    "$work/config.json" > "$payload/image-version"
 
 ostree --repo="$work/repo" init --mode=bare
 ostree container image pull --ostree-digestfile="$work/commit" "$work/repo" \
