@@ -1,0 +1,222 @@
+diff --git a/crates/lib/src/install.rs b/crates/lib/src/install.rs
+index 6dc6729..e92c059 100644
+--- a/crates/lib/src/install.rs
++++ b/crates/lib/src/install.rs
+@@ -312,6 +312,13 @@ pub(crate) struct InstallSourceOpts {
+     /// in the previous paragraph. See skopeo(1) for accepted formats.
+     #[clap(long)]
+     pub(crate) source_imgref: Option<String>,
++
++    /// Pre-seed the target OSTree repository from a local, offline OSTree
++    /// repository produced on trusted installation media. The source reference
++    /// must contain a SHA-256 manifest digest. The repository must contain the
++    /// imported merge commit and the associated OSTree layer refs.
++    #[clap(long, value_name = "DIR", requires = "source_imgref")]
++    pub(crate) preloaded_repo: Option<Utf8PathBuf>,
+ }
+ 
+ #[derive(ValueEnum, Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+@@ -746,6 +753,8 @@ pub(crate) struct SourceInfo {
+     pub(crate) selinux: bool,
+     /// Whether the source is available in the host mount namespace
+     pub(crate) in_host_mountns: bool,
++    /// Local OSTree repository to pre-seed the target repo from before import.
++    pub(crate) preloaded_repo: Option<Utf8PathBuf>,
+ }
+ 
+ // Shared read-only global state
+@@ -1046,6 +1055,7 @@ impl SourceInfo {
+             host_image_id,
+             selinux,
+             in_host_mountns,
++            preloaded_repo: None,
+         })
+     }
+ }
+@@ -1227,6 +1237,68 @@ async fn pull_ostree_install_from_prepared(
+     }
+ }
+ 
++/// Import the image from a dedicated archive repository on trusted media.
++#[context("Importing preloaded OSTree repository")]
++fn import_preloaded_repo(
++    target_repo: &ostree::Repo,
++    target_repo_path: &Utf8Path,
++    preloaded: &Utf8Path,
++    expected_imgref: &str,
++) -> Result<Box<crate::deploy::ImageState>> {
++    let image_ref = std::fs::read_to_string(preloaded.join("image-ref"))
++        .with_context(|| format!("Reading {preloaded}/image-ref"))?;
++    let (_, digest) = expected_imgref
++        .rsplit_once('@')
++        .context("--source-imgref must include a SHA-256 digest")?;
++    let hex = digest.strip_prefix("sha256:").unwrap_or_default();
++    ensure!(
++        hex.len() == 64
++            && hex
++                .bytes()
++                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
++        "Invalid SHA-256 digest in --source-imgref: {digest:?}"
++    );
++    ensure!(
++        image_ref.trim().rsplit_once('@').map(|(_, d)| d) == Some(digest),
++        "Preloaded OSTree image reference does not match --source-imgref"
++    );
++
++    let commit = std::fs::read_to_string(preloaded.join("commit"))
++        .with_context(|| format!("Reading {preloaded}/commit"))?;
++    let commit = commit.trim();
++    ensure!(
++        commit.len() == 64 && commit.bytes().all(|c| c.is_ascii_hexdigit()),
++        "Invalid preloaded OSTree commit {commit:?}: expected 64 hex digits"
++    );
++
++    let preload_dir = Dir::open_ambient_dir(preloaded.as_std_path(), cap_std::ambient_authority())
++        .with_context(|| format!("Opening preloaded OSTree repo dir at {preloaded}"))?;
++    let source_repo = ostree::Repo::open_at_dir(preload_dir.as_fd(), ".")
++        .with_context(|| format!("Opening preloaded OSTree repo at {preloaded}"))?;
++    let source_image = ostree_container::store::query_image_commit(&source_repo, commit)
++        .context("Reading preloaded image state from merge commit")?;
++    ensure!(
++        source_image.manifest_digest.to_string() == digest,
++        "Preloaded OSTree commit manifest digest does not match --source-imgref"
++    );
++
++    tracing::info!("Pre-seeding target OSTree repo from {preloaded} (commit {commit})");
++    let status = Command::new("ostree")
++        .args([
++            "pull-local",
++            "--untrusted",
++            &format!("--repo={target_repo_path}"),
++            preloaded.as_str(),
++        ])
++        .status()
++        .context("Executing ostree pull-local")?;
++    ensure!(status.success(), "ostree pull-local failed with {status}");
++
++    let state = ostree_container::store::query_image_commit(target_repo, commit)
++        .context("Reading imported image state from target OSTree repository")?;
++    Ok(Box::new((*state).into()))
++}
++
+ #[context("Creating ostree deployment")]
+ async fn install_container(
+     state: &State,
+@@ -1279,7 +1351,17 @@ async fn install_container(
+     let use_unified = state.target_opts.unified_storage_exp;
+     let progress = PullProgress::new(false, ProgressWriter::default());
+ 
+-    let pulled_image = if use_unified {
++    // If an offline OSTree payload was supplied, pre-seed the target repo and
++    // skip the OCI import path entirely. The remaining deploy/kargs/SELinux
++    // steps below are identical for both paths.
++    let pulled_image = if let Some(preloaded) = state.source.preloaded_repo.as_deref() {
++        import_preloaded_repo(
++            repo,
++            &root_setup.physical_root_path.join("ostree").join("repo"),
++            preloaded,
++            &state.source.imageref.name,
++        )?
++    } else if use_unified {
+         tracing::info!("Using unified storage path for installation");
+         let prepared = crate::deploy::prepare_for_pull_unified(
+             repo,
+@@ -1766,12 +1848,24 @@ async fn prepare_install(
+ ) -> Result<Arc<State>> {
+     tracing::trace!("Preparing install");
+ 
++    let preloaded_repo = source_opts.preloaded_repo;
+     let allow_missing_verity_explicit = composefs_options.allow_missing_verity;
+     let rootfs = cap_std::fs::Dir::open_ambient_dir("/", cap_std::ambient_authority())
+         .context("Opening /")?;
+ 
+     let host_is_container = crate::containerenv::is_container(&rootfs);
+     let external_source = source_opts.source_imgref.is_some();
++    if preloaded_repo.is_some() {
++        ensure!(external_source, "--preloaded-repo requires --source-imgref");
++        ensure!(
++            !target_opts.unified_storage_exp,
++            "--preloaded-repo is incompatible with --experimental-unified-storage"
++        );
++        ensure!(
++            !target_opts.run_fetch_check,
++            "--preloaded-repo is incompatible with --run-fetch-check"
++        );
++    }
+     let (source, target_rootfs) = match source_opts.source_imgref {
+         None => {
+             ensure!(
+@@ -1805,7 +1899,15 @@ async fn prepare_install(
+         }
+         Some(source) => {
+             crate::cli::require_root(false)?;
+-            let source = SourceInfo::from_imageref(&source, &rootfs)?;
++            let mut source = SourceInfo::from_imageref(&source, &rootfs)?;
++            if let Some(preloaded) = preloaded_repo.as_deref() {
++                ensure!(
++                    preloaded.join("config").exists(),
++                    "--preloaded-repo {preloaded} is not an OSTree repository"
++                );
++                tracing::info!("Using preloaded OSTree repository at {preloaded}");
++                source.preloaded_repo = Some(preloaded.to_owned());
++            }
+             (source, None)
+         }
+     };
+@@ -1907,6 +2009,10 @@ async fn prepare_install(
+     )?;
+     tracing::debug!("Composefs default: {composefs_default}");
+     composefs_options.composefs_backend |= composefs_required || composefs_default;
++    ensure!(
++        !composefs_options.composefs_backend || source.preloaded_repo.is_none(),
++        "--preloaded-repo requires the OSTree backend"
++    );
+     // An image may set a stateroot in its install configuration for its ostree
+     // installs, so only check it when the image can't be installed with ostree.
+     let config_stateroot = install_config
+@@ -3508,6 +3614,45 @@ mod tests {
+     use super::*;
+     use clap::Parser;
+ 
++    #[tokio::test]
++    async fn test_import_preloaded_repo() -> Result<()> {
++        let fixture = ostree_ext::fixture::Fixture::new_v1()?;
++        let (local_oci, _) = fixture.export_container().await?;
++        let image = fixture.must_import(&local_oci).await?;
++        let commit = image.get_commit();
++
++        let temp = tempfile::tempdir()?;
++        let root = Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority())?;
++        let temp_path = Utf8Path::from_path(temp.path()).context("Non-UTF-8 temporary path")?;
++        let archive_path = temp_path.join("archive");
++        let archive =
++            ostree::Repo::create_at_dir(root.as_fd(), "archive", ostree::RepoMode::Archive, None)?;
++        ostree_container::store::copy(fixture.destrepo(), &local_oci, &archive, &local_oci).await?;
++        root.write("archive/commit", commit)?;
++
++        let target_path = temp_path.join("target");
++        let target =
++            ostree::Repo::create_at_dir(root.as_fd(), "target", ostree::RepoMode::BareUser, None)?;
++        let fake_ref = format!("offline.invalid/test@sha256:{}", "0".repeat(64));
++        root.write("archive/image-ref", &fake_ref)?;
++        let err = import_preloaded_repo(&target, &target_path, &archive_path, &fake_ref)
++            .err()
++            .context("Accepted a sidecar digest that disagreed with the merge commit")?;
++        assert!(
++            err.root_cause()
++                .to_string()
++                .contains("commit manifest digest")
++        );
++        assert!(target.load_commit(commit).is_err());
++
++        let pinned = format!("offline.invalid/test@{}", image.manifest_digest);
++        root.write("archive/image-ref", &pinned)?;
++        let imported = import_preloaded_repo(&target, &target_path, &archive_path, &pinned)?;
++        assert_eq!(imported.ostree_commit, commit);
++        assert_eq!(imported.manifest_digest, image.manifest_digest);
++        Ok(())
++    }
++
+     #[test]
+     fn test_have_selinux_from_repo() -> Result<()> {
+         let cancellable = gio::Cancellable::NONE;

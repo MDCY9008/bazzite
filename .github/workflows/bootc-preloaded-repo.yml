@@ -1,0 +1,63 @@
+name: Experiment with preloaded bootc payloads
+
+on:
+  push:
+    branches: [experiment/bootc-preloaded-repo]
+    paths:
+      - .github/workflows/bootc-preloaded-repo.yml
+      - installer/experiments/bootc-preloaded-repo/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootc-preloaded-repo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bootc:
+    name: Build bootc and test OSTree preload
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    container: quay.io/fedora/fedora:44
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build and test dependencies
+        run: |
+          dnf -y install git-core gcc clang-devel rust cargo rustfmt make \
+            ostree ostree-devel openssl-devel libzstd-devel skopeo gnupg2
+
+      - name: Checkout experiment
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned bootc source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: bootc-dev/bootc
+          ref: fc8a3c6547eeda2ebe369883b3b7ce669cad7fcb
+          path: bootc-src
+          persist-credentials: false
+
+      - name: Apply and check formatting
+        working-directory: bootc-src
+        run: |
+          patch=../installer/experiments/bootc-preloaded-repo/install-preloaded-repo.patch
+          git apply --check "$patch"
+          git apply "$patch"
+          rustfmt --edition 2024 --check crates/lib/src/install.rs
+
+      - name: Build CLI and test offline import
+        working-directory: bootc-src
+        run: |
+          cargo check --locked -p bootc
+          cargo test --locked -p bootc-lib --lib
+
+      - name: Verify the installer flag
+        working-directory: bootc-src
+        run: |
+          cargo run --locked -p bootc -- install to-filesystem --help > bootc-install-help.txt
+          grep -F -- '--preloaded-repo <DIR>' bootc-install-help.txt
