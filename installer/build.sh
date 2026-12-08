@@ -22,7 +22,9 @@ curl --retry 3 -Lo /etc/flatpak/remotes.d/flathub.flatpakrepo https://dl.flathub
 xargs -r flatpak install -y --noninteractive <"/src/$FLATPAK_DIR_SHORTNAME/flatpaks"
 
 # Pull the container image to be installed
-if mountpoint -q /usr/lib/containers/storage; then
+if [[ ${PRELOADED_REPO:-false} == true ]]; then
+    bash "$SCRIPT_DIR/experiments/bootc-preloaded-repo/prepare-payload.sh"
+elif mountpoint -q /usr/lib/containers/storage; then
     # We load our image from the host container storage if possible
     podman save --format oci-archive "$INSTALL_IMAGE_PAYLOAD" | podman load --storage-opt additionalimagestore=''
 else

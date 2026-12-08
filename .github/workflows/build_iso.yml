@@ -3,6 +3,11 @@ name: Build Live ISOs
 
 on:
   workflow_dispatch:
+    inputs:
+      preloaded_repo:
+        description: Build a Bazzite Deck ISO with an experimental preloaded OSTree payload
+        type: boolean
+        default: false
   workflow_call:
   push:
     branches: [testing]
@@ -36,8 +41,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Compute matrix
         id: matrix
+        env:
+          PRELOADED_REPO: ${{ inputs.preloaded_repo || false }}
         run: |
-          echo "matrix=$(jq -cn --argjson img "$(./build.py images)" '{image_name: $img}')" >> "$GITHUB_OUTPUT"
+          if [[ "$PRELOADED_REPO" == true ]]; then
+            images='["bazzite-deck"]'
+          else
+            images=$(./build.py images)
+          fi
+          echo "matrix=$(jq -cn --argjson img "$images" '{image_name: $img}')" >> "$GITHUB_OUTPUT"
 
   build-iso:
     needs: compute-matrix
@@ -128,10 +140,38 @@ jobs:
           fi
           echo "ref=${ref}" >> $GITHUB_OUTPUT
 
-      - name: Build Container Image
+      - name: Checkout bootc for the preload experiment
+        if: inputs.preloaded_repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: bootc-dev/bootc
+          ref: fc8a3c6547eeda2ebe369883b3b7ce669cad7fcb
+          path: bootc-src
+          persist-credentials: false
+
+      - name: Build bootc for the preload experiment
+        if: inputs.preloaded_repo
         run: |
-          BASE_IMAGE="ghcr.io/${{ steps.repo_owner_case.outputs.lowercase }}/${{ steps.get-nondeck-ref.outputs.ref }}:${{ steps.generate-tag.outputs.tag }}"
-          INSTALL_IMAGE_PAYLOAD="ghcr.io/${{ steps.repo_owner_case.outputs.lowercase }}/${{ matrix.image_name }}:${{ steps.generate-tag.outputs.tag }}"
+          git -C bootc-src apply ../installer/experiments/bootc-preloaded-repo/install-preloaded-repo.patch
+          sudo env TMPDIR=/mnt/podman-storage/tmp podman run --rm \
+            -v "$PWD/bootc-src:/src" -w /src quay.io/fedora/fedora:44 bash -euc '
+              dnf -y install gcc clang-devel rust cargo make ostree-devel openssl-devel libzstd-devel
+              CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p bootc
+              strip target/debug/bootc
+            '
+          install -m 0755 bootc-src/target/debug/bootc installer/bootc-preload-bin
+          sudo rm -rf -- "$PWD/bootc-src/target"
+
+      - name: Build Container Image
+        env:
+          PRELOADED_REPO: ${{ inputs.preloaded_repo || false }}
+          IMAGE_OWNER: ${{ steps.repo_owner_case.outputs.lowercase }}
+        run: |
+          if [[ "$PRELOADED_REPO" == true ]]; then
+            IMAGE_OWNER=ublue-os
+          fi
+          BASE_IMAGE="ghcr.io/$IMAGE_OWNER/${{ steps.get-nondeck-ref.outputs.ref }}:${{ steps.generate-tag.outputs.tag }}"
+          INSTALL_IMAGE_PAYLOAD="ghcr.io/$IMAGE_OWNER/${{ matrix.image_name }}:${{ steps.generate-tag.outputs.tag }}"
           FLATPAK_DIR_SHORTNAME="${{ steps.generate-flatpak-dir-shortname.outputs.flatpak-dir-shortname }}"
 
           sudo env TMPDIR=/mnt/podman-storage/tmp podman build \
@@ -140,6 +180,7 @@ jobs:
             --build-arg BASE_IMAGE="$BASE_IMAGE" \
             --build-arg INSTALL_IMAGE_PAYLOAD="$INSTALL_IMAGE_PAYLOAD" \
             --build-arg FLATPAK_DIR_SHORTNAME="$FLATPAK_DIR_SHORTNAME" \
+            --build-arg PRELOADED_REPO="$PRELOADED_REPO" \
             -t localhost/payload:latest installer/
 
       - name: Show disk space
@@ -153,7 +194,7 @@ jobs:
         id: build
         with:
           image-ref: localhost/payload:latest
-          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-live-amd64.iso
+          iso-dest: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}${{ inputs.preloaded_repo && '-preloaded' || '' }}-live-amd64.iso
 
       - name: Move ISOs to Upload Directory
         id: upload-directory
@@ -169,11 +210,13 @@ jobs:
           echo "iso-upload-dir=${ISO_UPLOAD_DIR}" >> $GITHUB_OUTPUT
 
       - name: Setup Cosign
+        if: ${{ !inputs.preloaded_repo }}
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: 'v2.6.5'
 
       - name: Sign ISO
+        if: ${{ !inputs.preloaded_repo }}
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_SECRET }}
           ISO_UPLOAD_DIR: ${{ steps.upload-directory.outputs.iso-upload-dir }}
@@ -183,12 +226,14 @@ jobs:
           done
 
       - name: Attest Build Provenance
+        if: ${{ !inputs.preloaded_repo }}
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: ${{ steps.upload-directory.outputs.iso-upload-dir }}/*.iso
 
       - name: Generate ISO Metadata JSON
+        if: ${{ !inputs.preloaded_repo }}
         env:
           ISO_UPLOAD_DIR: ${{ steps.upload-directory.outputs.iso-upload-dir }}
           ATTESTATION_URL: ${{ steps.attest.outputs.attestation-url }}
@@ -203,18 +248,18 @@ jobs:
           done
 
       - name: Upload ISOs and Checksum to Job Artifacts
-        if: github.ref_name == 'testing' || github.ref_name == 'unstable'
+        if: inputs.preloaded_repo || github.ref_name == 'testing' || github.ref_name == 'unstable'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.image_name }}-${{ steps.generate-tag.outputs.tag }}-${{ matrix.major_version}}
+          name: ${{ inputs.preloaded_repo && format('{0}-{1}-preloaded', matrix.image_name, steps.generate-tag.outputs.tag) || format('{0}-{1}-{2}', matrix.image_name, steps.generate-tag.outputs.tag, matrix.major_version) }}
           path: ${{ steps.upload-directory.outputs.iso-upload-dir }}
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ inputs.preloaded_repo && 7 || 1 }}
           compression-level: 0
           overwrite: true
 
       - name: Upload ISOs and Checksum to R2
-        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'main'
+        if: ${{ !inputs.preloaded_repo && github.event_name == 'workflow_dispatch' && github.ref_name == 'main' }}
         shell: bash
         env:
           RCLONE_CONFIG_R2_TYPE: s3
