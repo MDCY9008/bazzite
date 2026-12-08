@@ -1,0 +1,12 @@
+[Unit]
+Description=Bazzite offline install CI
+ConditionKernelCommandLine=bazzite.preload-smoke=1
+
+[Service]
+Type=idle
+ExecStart=/usr/libexec/bazzite-preload-smoke
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

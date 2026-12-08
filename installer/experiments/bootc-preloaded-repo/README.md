@@ -17,9 +17,9 @@ checksum). The manifest digest check binds the requested digest to the digest
 recorded in the imported commit metadata. Authenticity relies on the integrity
 of the installation media.
 
-Next, an ISO experiment needs to package a matching bootc build, generate the
-archive from the exact payload image, and pass the path and pinned source
-reference through Anaconda's bootc invocation. The current live installer
-populates Podman storage. Verify the archive path, bound image availability,
-installation and first boot in a VM with networking disabled before measuring
-the effect on install time.
+The ISO job builds a Bazzite Deck live image using the upstream desktop
+runtime and Deck stable payload. It pins the payload digest, packages the
+archive and patched bootc, and passes the archive path through Anaconda.
+Titanoboa packages the image as an ISO and the job uploads it with SHA-256
+checksums. The last step checks unattended installation and first boot on an
+empty 40 GiB UEFI virtual disk in a VM with no network adapter.
