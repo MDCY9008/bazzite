@@ -22,9 +22,7 @@ curl --retry 3 -Lo /etc/flatpak/remotes.d/flathub.flatpakrepo https://dl.flathub
 xargs -r flatpak install -y --noninteractive <"/src/$FLATPAK_DIR_SHORTNAME/flatpaks"
 
 # Pull the container image to be installed
-if [[ ${BOOTC_PRELOAD_EXPERIMENT:-0} == 1 ]]; then
-    bash "$SCRIPT_DIR/experiments/bootc-preloaded-repo/prepare-payload.sh"
-elif mountpoint -q /usr/lib/containers/storage; then
+if mountpoint -q /usr/lib/containers/storage; then
     # We load our image from the host container storage if possible
     podman save --format oci-archive "$INSTALL_IMAGE_PAYLOAD" | podman load --storage-opt additionalimagestore=''
 else
@@ -71,9 +69,6 @@ systemctl enable livesys.service livesys-late.service
 
 # Run the postrootfs hook
 "$SCRIPT_DIR/titanoboa_hook_postrootfs.sh"
-if [[ ${BOOTC_PRELOAD_EXPERIMENT:-0} == 1 ]]; then
-    bash "$SCRIPT_DIR/experiments/bootc-preloaded-repo/configure-anaconda.sh"
-fi
 
 # Copy system files
 echo "Copying overrides of system files..."

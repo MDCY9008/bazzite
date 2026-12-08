@@ -16,17 +16,10 @@ mkdir -p /var/lib/rpm-state # Needed for Anaconda Web UI
 dnf install -qy --setopt=install_weak_deps=0 qrencode yad
 
 # Variables
-if [[ ${BOOTC_PRELOAD_EXPERIMENT:-0} == 1 ]]; then
-    imageref=${INSTALL_IMAGE_PAYLOAD%:*}
-    imagetag=${INSTALL_IMAGE_PAYLOAD##*:}
-    bootc_source="$(</usr/share/bazzite-preload/image-ref)"
-else
-    imageref="$(podman images --format '{{ index .Names 0 }}\n' 'bazzite*' | head -1)"
-    imageref="${imageref##*://}"
-    imageref="${imageref%%:*}"
-    imagetag="$(podman images --format '{{ .Tag }}\n' "$imageref" | head -1)"
-    bootc_source="containers-storage:$imageref:$imagetag"
-fi
+imageref="$(podman images --format '{{ index .Names 0 }}\n' 'bazzite*' | head -1)"
+imageref="${imageref##*://}"
+imageref="${imageref%%:*}"
+imagetag="$(podman images --format '{{ .Tag }}\n' "$imageref" | head -1)"
 sbkey='https://github.com/ublue-os/akmods/raw/main/certs/public_key.der'
 SECUREBOOT_KEY="/usr/share/ublue-os/sb_pubkey.der"
 SECUREBOOT_DOC_URL="https://docs.bazzite.gg/sb"
@@ -113,7 +106,7 @@ run0 --user=liveuser yad \
     < /tmp/anaconda.log
 %end
 
-bootc --source-imgref=$bootc_source --target-imgref=$imageref:$imagetag
+bootc --source-imgref=containers-storage:$imageref:$imagetag --target-imgref=$imageref:$imagetag
 %include /usr/share/anaconda/post-scripts/disable-fedora-flatpak.ks
 %include /usr/share/anaconda/post-scripts/install-flatpaks.ks
 %include /usr/share/anaconda/post-scripts/restore-selinux-labels.ks
